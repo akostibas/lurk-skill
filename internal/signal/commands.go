@@ -205,23 +205,11 @@ func cmdConversations(db *sqliteDB, jsonOut bool, filter, kind string, limit int
 	}
 	st := ui.Stdout()
 	for _, r := range rows {
-		tag := "  "
-		if asStr(r["type"]) == "group" {
-			tag = "# "
-		}
-		unread := asInt(r["unread"])
 		badge := ""
-		if unread > 0 {
+		if unread := asInt(r["unread"]); unread > 0 {
 			badge = "  " + st.Warn(fmt.Sprintf("(%d unread)", unread))
 		}
-		// Pad before styling: %-28s would count the color codes.
-		name := fmt.Sprintf("%-28s", truncate(asStr(r["name"]), 28))
-		if st.Plain() {
-			name = tag + name
-		} else {
-			name = convLabel(st, asStr(r["type"]), name)
-		}
-		fmt.Printf("%s  %s%s\n", name, st.Dim(fmtTime(asInt(r["last_at"]))), badge)
+		fmt.Println(convLabel(st, asStr(r["type"]), asStr(r["name"])) + badge)
 		recent, err := latestMessages(db, asStr(r["id"]), previewCount)
 		if err != nil {
 			return err
