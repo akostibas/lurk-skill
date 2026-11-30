@@ -46,6 +46,7 @@ import (
 	"github.com/akostibas/lurk-skill/internal/digest"
 	"github.com/akostibas/lurk-skill/internal/macos"
 	"github.com/akostibas/lurk-skill/internal/scope"
+	"github.com/akostibas/lurk-skill/internal/ui"
 )
 
 // slackDirs lists where each Slack build keeps its data: direct download, then
@@ -650,6 +651,18 @@ func fmtTS(ts string) string {
 	return time.Unix(n, 0).Format(tsLayout)
 }
 
+// msgLine renders "[ts] #where who: text" (where optional). At a terminal the
+// text wraps, hanging under the sender, and keeps its line breaks.
+func msgLine(st ui.Style, ts, where, who, text string) string {
+	stamp := fmtTS(ts)
+	head := st.Dim("["+stamp+"]") + " "
+	if where != "" {
+		head += st.Accent("#"+where) + " "
+	}
+	head += st.Bold(who) + ": "
+	return st.Hang(head, text, ui.Width(stamp)+3)
+}
+
 // user is one entry of the workspace directory. Name follows Slack's own
 // fallback order — display_name is empty on plenty of accounts, and a blank
 // label is as unreadable as the raw ID.
@@ -788,8 +801,10 @@ func cmdWorkspaces(reg []workspace, asJSON bool) {
 		digest.PrintJSON(out)
 		return
 	}
+	st := ui.Stdout()
 	for _, w := range reg {
-		fmt.Printf("%-28s %-40s (you: %s %s)\n", w.Team, w.URL, w.User, w.UserID)
+		fmt.Printf("%s %s %s\n", st.Bold(fmt.Sprintf("%-28s", w.Team)), st.Accent(fmt.Sprintf("%-40s", w.URL)),
+			st.Dim(fmt.Sprintf("(you: %s %s)", w.User, w.UserID)))
 	}
 }
 
@@ -820,12 +835,13 @@ func cmdUsers(w workspace, filter string, asJSON bool) {
 		digest.PrintJSON(us)
 		return
 	}
+	st := ui.Stdout()
 	for _, u := range us {
 		you := ""
 		if u.ID == w.UserID {
 			you = "  (you)"
 		}
-		fmt.Printf("%-12s %-28s %s%s\n", u.ID, u.Name, u.RealName, you)
+		fmt.Printf("%s %s %s%s\n", st.Dim(fmt.Sprintf("%-12s", u.ID)), st.Bold(fmt.Sprintf("%-28s", u.Name)), u.RealName, st.Dim(you))
 	}
 }
 
@@ -878,6 +894,7 @@ func cmdChannels(w workspace, types, filter string, asJSON bool) {
 		digest.PrintJSON(rows)
 		return
 	}
+	st := ui.Stdout()
 	for _, r := range rows {
 		mark := "#"
 		if r.Private {
@@ -887,7 +904,7 @@ func cmdChannels(w workspace, types, filter string, asJSON bool) {
 		if !r.IsMember {
 			member = "  (not a member)"
 		}
-		fmt.Printf("%-12s %s%s%s\n", r.ID, mark, r.Name, member)
+		fmt.Printf("%s %s%s\n", st.Dim(fmt.Sprintf("%-12s", r.ID)), st.Accent(mark+r.Name), st.Dim(member))
 	}
 }
 
@@ -925,25 +942,26 @@ func cmdHistory(w workspace, channel string, limit int, oldest, cursor string, a
 		return
 	}
 	names := userMap(w.c)
-	fmt.Printf("# %s (%s) — %d messages\n\n", cname, cid, len(msgs))
+	st := ui.Stdout()
+	fmt.Printf("%s\n\n", st.Bold(fmt.Sprintf("# %s (%s) — %d messages", cname, cid, len(msgs))))
 	for _, mv := range msgs {
 		m, _ := mv.(map[string]any)
 		who := names[str(m["user"])]
 		if who == "" {
 			who = firstNonEmpty(str(m["username"]), str(m["bot_id"]), "?")
 		}
-		fmt.Printf("[%s] %s: %s\n", fmtTS(str(m["ts"])), who, renderText(str(m["text"]), names))
+		fmt.Println(msgLine(st, str(m["ts"]), "", who, renderText(str(m["text"]), names)))
 		printMedia(m, w.Team, "    ")
 		if rc, ok := m["reply_count"].(float64); ok && rc > 0 {
 			if code, ok := m["lurk_code"].(int); ok && code > 0 {
-				fmt.Printf("    ↳ %d replies — reopen with: lurk slack replies %d\n", int(rc), code)
+				fmt.Printf("    %s\n", st.Dim(fmt.Sprintf("↳ %d replies — reopen with: lurk slack replies %d", int(rc), code)))
 			} else {
-				fmt.Printf("    ↳ %d replies (thread_ts %s)\n", int(rc), str(m["ts"]))
+				fmt.Printf("    %s\n", st.Dim(fmt.Sprintf("↳ %d replies (thread_ts %s)", int(rc), str(m["ts"]))))
 			}
 		}
 	}
 	if nc := nextCursor(r); nc != "" {
-		fmt.Printf("\n(more: --cursor %s)\n", nc)
+		fmt.Printf("\n%s\n", st.Dim("(more: --cursor "+nc+")"))
 	}
 }
 
@@ -967,14 +985,15 @@ func cmdReplies(w workspace, channel, threadTS string, limit int, asJSON bool) {
 		return
 	}
 	names := userMap(w.c)
-	fmt.Printf("# thread in %s (%s)\n\n", cname, cid)
+	st := ui.Stdout()
+	fmt.Printf("%s\n\n", st.Bold(fmt.Sprintf("# thread in %s (%s)", cname, cid)))
 	for _, mv := range msgs {
 		m, _ := mv.(map[string]any)
 		who := names[str(m["user"])]
 		if who == "" {
 			who = firstNonEmpty(str(m["username"]), "?")
 		}
-		fmt.Printf("[%s] %s: %s\n", fmtTS(str(m["ts"])), who, renderText(str(m["text"]), names))
+		fmt.Println(msgLine(st, str(m["ts"]), "", who, renderText(str(m["text"]), names)))
 		printMedia(m, w.Team, "    ")
 	}
 }
@@ -1085,15 +1104,16 @@ func cmdSearch(w workspace, query string, count int, asJSON bool) {
 	if t, ok := mm["total"].(float64); ok && w.c.chans == nil {
 		total = int(t)
 	}
-	fmt.Printf("# %d matches for: %s  (open a thread with: lurk slack replies <code>)\n\n", total, query)
+	st := ui.Stdout()
+	fmt.Printf("%s%s\n\n", st.Bold(fmt.Sprintf("# %d matches for: %s", total, query)), st.Dim("  (open a thread with: lurk slack replies <code>)"))
 	for _, mv := range matches {
 		m, _ := mv.(map[string]any)
 		ch, _ := m["channel"].(map[string]any)
 		who := firstNonEmpty(str(m["username"]), str(m["user"]), "?")
-		fmt.Printf("[%s] #%s %s: %s\n", fmtTS(str(m["ts"])), str(ch["name"]), who, str(m["text"]))
+		fmt.Println(msgLine(st, str(m["ts"]), str(ch["name"]), who, str(m["text"])))
 		printMedia(m, w.Team, "    ")
 		if tag, pl := codeTag(m["lurk_code"]), str(m["permalink"]); tag != "" || pl != "" {
-			fmt.Printf("    %s%s\n", tag, pl)
+			fmt.Printf("    %s\n", st.Dim(tag+pl))
 		}
 	}
 }
@@ -1562,32 +1582,36 @@ func cmdMentions(w workspace, memberID string, hours, count int, asJSON bool) {
 		return
 	}
 
-	fmt.Printf("🔔 Mentions of @%s in %s (last %dh) — %d thread(s)\n\n", res.user(memberID), w.Team, hours, len(out))
+	st := ui.Stdout()
+	fmt.Printf("%s\n\n", st.Bold(fmt.Sprintf("🔔 Mentions of @%s in %s (last %dh) — %d thread(s)", res.user(memberID), w.Team, hours, len(out))))
 	if len(out) == 0 {
 		fmt.Println("  (none)")
 		return
 	}
 	for _, d := range out {
-		status := "⚠️  UNANSWERED"
+		status := st.Warn("⚠️  UNANSWERED")
 		if d.Answered {
 			status = "✅  answered by @" + res.user(memberID)
 		} else if d.Unavailable {
 			status = "❔  thread unavailable"
 		}
-		fmt.Printf("  %s   [%s] #%s  by @%s\n", status, fmtTS(d.MentionTS), d.ChannelName, d.MentionedBy)
-		fmt.Printf("      \"%s\"\n", d.MentionText)
+		fmt.Printf("  %s   %s %s  by %s\n", status, st.Dim("["+fmtTS(d.MentionTS)+"]"),
+			st.Accent("#"+d.ChannelName), st.Bold("@"+d.MentionedBy))
+		fmt.Println(st.Hang("      ", `"`+d.MentionText+`"`, 7))
+		var thread string
 		switch {
 		case d.Unavailable:
-			fmt.Printf("      thread: (couldn't expand — free-tier gate or deleted)\n")
+			thread = "thread: (couldn't expand — free-tier gate or deleted)"
 		case d.Answered:
-			fmt.Printf("      answered at %s; thread: %d repl%s, last @%s at %s\n",
+			thread = fmt.Sprintf("answered at %s; thread: %d repl%s, last @%s at %s",
 				fmtTS(d.AnswerTS), d.ReplyCount, plural(d.ReplyCount), d.LatestWho, fmtTS(d.LatestTS))
 		default:
-			fmt.Printf("      thread: %d repl%s, last @%s at %s\n",
+			thread = fmt.Sprintf("thread: %d repl%s, last @%s at %s",
 				d.ReplyCount, plural(d.ReplyCount), d.LatestWho, fmtTS(d.LatestTS))
 		}
+		fmt.Println(st.Hang("      ", st.Dim(thread), 6))
 		if tag, pl := codeTag(d.Code), d.Permalink; tag != "" || pl != "" {
-			fmt.Printf("      %s%s\n", tag, pl)
+			fmt.Printf("      %s\n", st.Dim(tag+pl))
 		}
 		fmt.Println()
 	}

@@ -27,6 +27,9 @@ func For(w io.Writer) Style {
 		return Style{}
 	}
 	width, _, _ := term.GetSize(int(f.Fd()))
+	if width <= 0 {
+		width = 80 // a terminal that won't say still gets wrapped, not piped-style output
+	}
 	return Style{Color: os.Getenv("NO_COLOR") == "", Width: width}
 }
 

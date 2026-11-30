@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/akostibas/lurk-skill/internal/ui"
 )
 
 // mediaLines describes the parts of a message that carry no text — uploaded
@@ -109,7 +111,8 @@ func walkBlocks(v any, fn func(map[string]any)) {
 
 // printMedia writes mediaLines indented under the message line it belongs to.
 func printMedia(m map[string]any, ws, indent string) {
+	st := ui.Stdout()
 	for _, l := range mediaLines(m, ws) {
-		fmt.Printf("%s%s\n", indent, l)
+		fmt.Println(st.Hang(indent, l, len(indent)+2))
 	}
 }
