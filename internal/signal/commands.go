@@ -222,16 +222,40 @@ func cmdConversations(db *sqliteDB, jsonOut bool, filter, kind string, limit int
 			name = convLabel(st, asStr(r["type"]), name)
 		}
 		fmt.Printf("%s  %s%s\n", name, st.Dim(fmtTime(asInt(r["last_at"]))), badge)
-		if body := asStr(r["last_body"]); body != "" {
-			if st.Plain() {
-				body = truncate(oneLine(body), 78)
-			} else {
-				body = flatten(st, body)
-			}
-			fmt.Println(st.Hang("     ", body, 5))
+		recent, err := latestMessages(db, asStr(r["id"]), previewCount)
+		if err != nil {
+			return err
+		}
+		for _, m := range recent {
+			fmt.Println(sigLine(st, "     ", m, previewChars))
 		}
 	}
 	return nil
+}
+
+// The conversation list previews each conversation the way history shows it,
+// bounded so one long message can't take over the list.
+const (
+	previewCount = 2
+	previewChars = 100
+)
+
+// latestMessages returns a conversation's newest n messages, oldest first, in
+// the row shape history prints.
+func latestMessages(db *sqliteDB, convID string, n int) ([]map[string]any, error) {
+	q := fmt.Sprintf(`SELECT m.rowid, m.type, m.sent_at, m.body, %s, %s, %s AS sender
+		FROM messages m LEFT JOIN conversations s ON s.serviceId = m.sourceServiceId
+		WHERE m.conversationId=? AND m.type IN ('incoming','outgoing','call-history')
+		ORDER BY m.received_at DESC LIMIT %d`, attachmentsCol, reactionsCol(), dispName("s"), n)
+	rows, err := db.query(q, convID)
+	if err != nil {
+		return nil, err
+	}
+	rows = withReactions(withAttachments(rows))
+	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
+		rows[i], rows[j] = rows[j], rows[i]
+	}
+	return rows, nil
 }
 
 func cmdHistory(db *sqliteDB, jsonOut bool, convArg string, limit int, before int64) error {
@@ -274,7 +298,7 @@ func cmdHistory(db *sqliteDB, jsonOut bool, convArg string, limit int, before in
 		if minRow == 0 || rid < minRow {
 			minRow = rid
 		}
-		fmt.Println(sigLine(st, "", r))
+		fmt.Println(sigLine(st, "", r, 0))
 	}
 	if len(rows) == limit && minRow > 0 {
 		fmt.Printf("\n%s\n", st.Dim(fmt.Sprintf("(more above — page with: history %q --before %d)", convArg, minRow)))
@@ -367,11 +391,11 @@ func cmdSearch(db *sqliteDB, jsonOut bool, query, convArg string, count, before,
 	for _, m := range rows {
 		fmt.Printf("\n%s\n", conv(m))
 		for _, r := range m["context_before"].([]map[string]any) {
-			fmt.Println(sigLine(st, "    ", r))
+			fmt.Println(sigLine(st, "    ", r, 0))
 		}
-		fmt.Println(sigLine(st, "  "+st.Warn(">")+" ", m))
+		fmt.Println(sigLine(st, "  "+st.Warn(">")+" ", m, 0))
 		for _, r := range m["context_after"].([]map[string]any) {
-			fmt.Println(sigLine(st, "    ", r))
+			fmt.Println(sigLine(st, "    ", r, 0))
 		}
 	}
 	return nil
@@ -381,7 +405,8 @@ func cmdSearch(db *sqliteDB, jsonOut bool, query, convArg string, count, before,
 // shape `signal history` prints. Used for both the matched line and its
 // surrounding context; the conversation name lives in the group header instead.
 // At a terminal, wrapped lines hang under the sender, after indent.
-func sigLine(st ui.Style, indent string, r map[string]any) string {
+// maxChars > 0 cuts the message text (not its tags) to that many characters.
+func sigLine(st ui.Style, indent string, r map[string]any, maxChars int) string {
 	sender := asStr(r["sender"])
 	switch {
 	case asStr(r["type"]) == "outgoing":
@@ -389,7 +414,11 @@ func sigLine(st ui.Style, indent string, r map[string]any) string {
 	case sender == "":
 		sender = "?"
 	}
-	body := appendTag(withTags(flatten(st, asStr(r["body"])), r), st.Dim(reactionsFull(r)))
+	text := flatten(st, asStr(r["body"]))
+	if maxChars > 0 {
+		text = truncate(oneLine(text), maxChars)
+	}
+	body := appendTag(withTags(text, r), st.Dim(reactionsFull(r)))
 	if asStr(r["type"]) == "call-history" {
 		body = "[call]"
 	}
