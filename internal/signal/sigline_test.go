@@ -41,3 +41,16 @@ func TestSigLineCapsTextNotTags(t *testing.T) {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
 }
+
+func TestCallLabel(t *testing.T) {
+	for _, c := range []struct{ kind, status, want string }{
+		{"Group", "Missed", "📞 group call (missed)"},
+		{"Group", "GenericGroupCall", "📞 group call"},
+		{"Audio", "Accepted", "📞 voice call (joined)"},
+		{"", "", "📞 call"},
+	} {
+		if got := callLabel(c.kind, c.status); got != c.want {
+			t.Errorf("callLabel(%q, %q) = %q, want %q", c.kind, c.status, got, c.want)
+		}
+	}
+}

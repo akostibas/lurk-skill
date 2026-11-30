@@ -243,7 +243,7 @@ func latestMessages(db *sqliteDB, convID string, n int) ([]map[string]any, error
 	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
 		rows[i], rows[j] = rows[j], rows[i]
 	}
-	return rows, nil
+	return rows, withCalls(db, rows...)
 }
 
 func cmdHistory(db *sqliteDB, jsonOut bool, convArg string, limit int, before int64) error {
@@ -273,6 +273,9 @@ func cmdHistory(db *sqliteDB, jsonOut bool, convArg string, limit int, before in
 	if jsonOut {
 		digest.PrintJSON(rows)
 		return nil
+	}
+	if err := withCalls(db, rows...); err != nil {
+		return err
 	}
 	st := ui.Stdout()
 	if st.Plain() {
@@ -377,6 +380,10 @@ func cmdSearch(db *sqliteDB, jsonOut bool, query, convArg string, count, before,
 	// With context: group each hit under its conversation, indent the
 	// surrounding messages, and mark the matched line with ">".
 	for _, m := range rows {
+		pre, post := m["context_before"].([]map[string]any), m["context_after"].([]map[string]any)
+		if err := withCalls(db, append(append(pre[:len(pre):len(pre)], m), post...)...); err != nil {
+			return err
+		}
 		fmt.Printf("\n%s\n", conv(m))
 		for _, r := range m["context_before"].([]map[string]any) {
 			fmt.Println(sigLine(st, "    ", r, 0))
@@ -408,7 +415,11 @@ func sigLine(st ui.Style, indent string, r map[string]any, maxChars int) string 
 	}
 	body := appendTag(withTags(text, r), st.Dim(reactionsFull(r)))
 	if asStr(r["type"]) == "call-history" {
-		body = "[call]"
+		body = asStr(r["call"])
+		if body == "" {
+			body = "📞 call"
+		}
+		body = st.Dim(body)
 	}
 	head := indent + st.Dim("["+fmtTime(asInt(r["sent_at"]))+"]") + " " + st.Bold(sender) + ": "
 	return st.Hang(head, body, ui.Width(indent)+len(tsLayout)+3)
