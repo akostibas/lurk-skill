@@ -226,7 +226,7 @@ func cmdConversations(db *sqliteDB, jsonOut bool, filter, kind string, limit int
 			if st.Plain() {
 				body = truncate(oneLine(body), 78)
 			} else {
-				body = st.Dim(flatten(st, body))
+				body = flatten(st, body)
 			}
 			fmt.Println(st.Hang("     ", body, 5))
 		}
