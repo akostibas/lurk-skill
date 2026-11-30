@@ -63,6 +63,10 @@ lurk scope                     # what this run may read, and act on
 Run `lurk slack` or `lurk signal` with no arguments for that source's full
 command list. `--json` anywhere in the command emits raw JSON.
 
+At a terminal, text output is colored and wrapped to the window; set `NO_COLOR`
+to keep the wrapping without color. Piped output is always plain and unwrapped,
+so scripts and agents see the same text either way.
+
 **`lurk summary`** is the point of the tool: one catch-up across every source,
 ordered by how personally addressed things are — mentions of you first, then
 unread DMs and conversations, then threads you're in, then ambient unread

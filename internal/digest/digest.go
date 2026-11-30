@@ -10,6 +10,8 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"github.com/akostibas/lurk-skill/internal/ui"
 )
 
 // Kind is what a digest line represents. Sources use the kinds that fit them —
@@ -60,6 +62,7 @@ type group struct {
 // Render writes items grouped by source (and Slack workspace), then by kind.
 // Input order within a kind is preserved — sources sort their own sections.
 func Render(w io.Writer, items []Item) {
+	st := ui.For(w)
 	var groups []*group
 	index := map[string]*group{}
 	for _, it := range items {
@@ -86,7 +89,7 @@ func Render(w io.Writer, items []Item) {
 		if g.scope != "" {
 			title += " / " + g.scope
 		}
-		fmt.Fprintf(w, "═══ %s ═══\n", title)
+		fmt.Fprintln(w, st.Bold("═══ "+title+" ═══"))
 		for _, k := range kindOrder {
 			var section []Item
 			for _, it := range g.items {
@@ -97,11 +100,11 @@ func Render(w io.Writer, items []Item) {
 			if len(section) == 0 {
 				continue
 			}
-			fmt.Fprintf(w, "\n%s\n", kindLabel[k])
+			fmt.Fprintf(w, "\n%s\n", st.Bold(kindLabel[k]))
 			for _, it := range section {
-				fmt.Fprintln(w, "  "+it.line())
+				fmt.Fprintln(w, it.render(st))
 				if it.Link != "" {
-					fmt.Fprintf(w, "      %s\n", it.Link)
+					fmt.Fprintf(w, "      %s\n", st.Dim(it.Link))
 				}
 			}
 		}
@@ -111,7 +114,22 @@ func Render(w io.Writer, items []Item) {
 // line renders a single item: "[when] where  who: text  (note)", skipping the
 // parts this item doesn't have.
 func (it Item) line() string {
-	var b strings.Builder
+	head, body := it.parts(ui.Style{})
+	return strings.TrimSpace(head + body)
+}
+
+// render is line() indented under its section, styled and wrapped for a terminal.
+func (it Item) render(st ui.Style) string {
+	if st.Plain() {
+		return "  " + it.line()
+	}
+	head, body := it.parts(st)
+	return st.Hang("  "+head, body, 6)
+}
+
+// parts splits an item into the head (when, where, who) and the body that wraps.
+func (it Item) parts(st ui.Style) (head, body string) {
+	var h, b strings.Builder
 	if !it.When.IsZero() {
 		// Weekday+time reads best for a catch-up, but stops being unambiguous
 		// once the window is longer than a week — then show the date.
@@ -119,26 +137,25 @@ func (it Item) line() string {
 		if time.Since(it.When) > 6*24*time.Hour {
 			layout = "2006-01-02 15:04"
 		}
-		fmt.Fprintf(&b, "[%s] ", it.When.Format(layout))
+		h.WriteString(st.Dim("["+it.When.Format(layout)+"]") + " ")
 	}
 	if it.Where != "" {
-		b.WriteString(it.Where)
+		h.WriteString(st.Accent(it.Where))
 	}
 	if it.Who != "" {
 		if it.Where != "" {
-			b.WriteString("  ")
+			h.WriteString("  ")
 		}
-		b.WriteString(it.Who)
+		h.WriteString(st.Bold(it.Who))
 		if it.Text != "" { // no dangling colon when there's nothing quoted
-			b.WriteString(":")
+			h.WriteString(":")
 		}
 	}
 	if it.Text != "" {
-		b.WriteString(" ")
-		b.WriteString(it.Text)
+		b.WriteString(" " + it.Text)
 	}
 	if it.Note != "" {
-		fmt.Fprintf(&b, "  (%s)", it.Note)
+		b.WriteString("  " + st.Warn("("+it.Note+")"))
 	}
-	return strings.TrimSpace(b.String())
+	return h.String(), b.String()
 }
