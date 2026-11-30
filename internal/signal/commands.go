@@ -215,13 +215,18 @@ func cmdConversations(db *sqliteDB, jsonOut bool, filter, kind string, limit int
 			badge = "  " + st.Warn(fmt.Sprintf("(%d unread)", unread))
 		}
 		// Pad before styling: %-28s would count the color codes.
-		name := st.Accent(tag + fmt.Sprintf("%-28s", truncate(asStr(r["name"]), 28)))
+		name := fmt.Sprintf("%-28s", truncate(asStr(r["name"]), 28))
+		if st.Plain() {
+			name = tag + name
+		} else {
+			name = convLabel(st, asStr(r["type"]), name)
+		}
 		fmt.Printf("%s  %s%s\n", name, st.Dim(fmtTime(asInt(r["last_at"]))), badge)
 		if body := asStr(r["last_body"]); body != "" {
 			if st.Plain() {
 				body = truncate(oneLine(body), 78)
 			} else {
-				body = flatten(st, body)
+				body = st.Dim(flatten(st, body))
 			}
 			fmt.Println(st.Hang("     ", body, 5))
 		}
@@ -258,7 +263,11 @@ func cmdHistory(db *sqliteDB, jsonOut bool, convArg string, limit int, before in
 		return nil
 	}
 	st := ui.Stdout()
-	fmt.Println(st.Bold(fmt.Sprintf("=== %s (%s) ===", c.Name, c.Type)))
+	if st.Plain() {
+		fmt.Printf("=== %s (%s) ===\n", c.Name, c.Type)
+	} else {
+		fmt.Println(st.Bold(convLabel(st, c.Type, c.Name)))
+	}
 	var minRow int64
 	for _, r := range rows {
 		rid := asInt(r["rowid"])
@@ -320,6 +329,16 @@ func cmdSearch(db *sqliteDB, jsonOut bool, query, convArg string, count, before,
 
 	st := ui.Stdout()
 	fmt.Printf("%d matches for %q%s:\n", len(rows), query, label)
+	conv := func(r map[string]any) string { return "# " + asStr(r["conv"]) }
+	if !st.Plain() {
+		types, err := convTypes(db, rows)
+		if err != nil {
+			return err
+		}
+		conv = func(r map[string]any) string {
+			return convLabel(st, types[asStr(r["conv_id"])], asStr(r["conv"]))
+		}
+	}
 
 	// No context: the flat, one-line-per-hit form, each line naming its own
 	// conversation since hits can span many.
@@ -333,7 +352,11 @@ func cmdSearch(db *sqliteDB, jsonOut bool, query, convArg string, count, before,
 			if st.Plain() {
 				body = truncate(body, 90)
 			}
-			head := st.Dim("["+fmtTime(asInt(r["sent_at"]))+"]") + " " + st.Bold(sender) + " → " + st.Accent(asStr(r["conv"])) + ": "
+			where := asStr(r["conv"])
+			if !st.Plain() {
+				where = conv(r)
+			}
+			head := st.Dim("["+fmtTime(asInt(r["sent_at"]))+"]") + " " + st.Bold(sender) + " → " + where + ": "
 			fmt.Println(st.Hang(head, appendTag(withTags(body, r), st.Dim(reactionsCompact(r))), len(tsLayout)+3))
 		}
 		return nil
@@ -342,7 +365,7 @@ func cmdSearch(db *sqliteDB, jsonOut bool, query, convArg string, count, before,
 	// With context: group each hit under its conversation, indent the
 	// surrounding messages, and mark the matched line with ">".
 	for _, m := range rows {
-		fmt.Printf("\n%s\n", st.Accent("# "+asStr(m["conv"])))
+		fmt.Printf("\n%s\n", conv(m))
 		for _, r := range m["context_before"].([]map[string]any) {
 			fmt.Println(sigLine(st, "    ", r))
 		}
@@ -372,6 +395,41 @@ func sigLine(st ui.Style, indent string, r map[string]any) string {
 	}
 	head := indent + st.Dim("["+fmtTime(asInt(r["sent_at"]))+"]") + " " + st.Bold(sender) + ": "
 	return st.Hang(head, body, ui.Width(indent)+len(tsLayout)+3)
+}
+
+// convLabel names a conversation the same way in every terminal view:
+// "# group" or "@ person".
+func convLabel(st ui.Style, typ, name string) string {
+	mark := "@ "
+	if typ == "group" {
+		mark = "# "
+	}
+	return st.Accent(mark + name)
+}
+
+// convTypes maps the conversations in rows (by conv_id) to their type. Looked up
+// apart from the search query so its JSON rows keep their shape.
+func convTypes(db *sqliteDB, rows []map[string]any) (map[string]string, error) {
+	out := map[string]string{}
+	var ids []any
+	for _, r := range rows {
+		if id := asStr(r["conv_id"]); id != "" && out[id] == "" {
+			out[id] = "?"
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	types, err := db.query("SELECT id, type FROM conversations WHERE id IN ("+ph+")", ids...)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range types {
+		out[asStr(t["id"])] = asStr(t["type"])
+	}
+	return out, nil
 }
 
 // flatten makes a body one line for piped output; a terminal keeps its line breaks.
