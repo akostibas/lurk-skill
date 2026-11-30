@@ -282,7 +282,7 @@ func Run(args []string, jsonOut bool) error {
 		} else if groups == "true" {
 			kind = "groups"
 		}
-		err = cmdConversations(db, jsonOut, filter, kind, atoiOr(limitS, 40))
+		err = cmdConversations(db, jsonOut, filter, kind, atoiOr(limitS, 10))
 
 	case "history", "hist":
 		limitS, rest := popFlag(args, "limit", true)

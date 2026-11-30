@@ -205,28 +205,45 @@ func cmdConversations(db *sqliteDB, jsonOut bool, filter, kind string, limit int
 	}
 	st := ui.Stdout()
 	for _, r := range rows {
-		tag := "  "
-		if asStr(r["type"]) == "group" {
-			tag = "# "
-		}
-		unread := asInt(r["unread"])
 		badge := ""
-		if unread > 0 {
+		if unread := asInt(r["unread"]); unread > 0 {
 			badge = "  " + st.Warn(fmt.Sprintf("(%d unread)", unread))
 		}
-		// Pad before styling: %-28s would count the color codes.
-		name := st.Accent(tag + fmt.Sprintf("%-28s", truncate(asStr(r["name"]), 28)))
-		fmt.Printf("%s  %s%s\n", name, st.Dim(fmtTime(asInt(r["last_at"]))), badge)
-		if body := asStr(r["last_body"]); body != "" {
-			if st.Plain() {
-				body = truncate(oneLine(body), 78)
-			} else {
-				body = flatten(st, body)
-			}
-			fmt.Println(st.Hang("     ", body, 5))
+		fmt.Println(convLabel(st, asStr(r["type"]), asStr(r["name"])) + badge)
+		recent, err := latestMessages(db, asStr(r["id"]), previewCount)
+		if err != nil {
+			return err
+		}
+		for _, m := range recent {
+			fmt.Println(sigLine(st, "     ", m, previewChars))
 		}
 	}
 	return nil
+}
+
+// The conversation list previews each conversation the way history shows it,
+// bounded so one long message can't take over the list.
+const (
+	previewCount = 2
+	previewChars = 100
+)
+
+// latestMessages returns a conversation's newest n messages, oldest first, in
+// the row shape history prints.
+func latestMessages(db *sqliteDB, convID string, n int) ([]map[string]any, error) {
+	q := fmt.Sprintf(`SELECT m.rowid, m.type, m.sent_at, m.body, %s, %s, %s AS sender
+		FROM messages m LEFT JOIN conversations s ON s.serviceId = m.sourceServiceId
+		WHERE m.conversationId=? AND m.type IN ('incoming','outgoing','call-history')
+		ORDER BY m.received_at DESC LIMIT %d`, attachmentsCol, reactionsCol(), dispName("s"), n)
+	rows, err := db.query(q, convID)
+	if err != nil {
+		return nil, err
+	}
+	rows = withReactions(withAttachments(rows))
+	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
+		rows[i], rows[j] = rows[j], rows[i]
+	}
+	return rows, withCalls(db, rows...)
 }
 
 func cmdHistory(db *sqliteDB, jsonOut bool, convArg string, limit int, before int64) error {
@@ -257,15 +274,22 @@ func cmdHistory(db *sqliteDB, jsonOut bool, convArg string, limit int, before in
 		digest.PrintJSON(rows)
 		return nil
 	}
+	if err := withCalls(db, rows...); err != nil {
+		return err
+	}
 	st := ui.Stdout()
-	fmt.Println(st.Bold(fmt.Sprintf("=== %s (%s) ===", c.Name, c.Type)))
+	if st.Plain() {
+		fmt.Printf("=== %s (%s) ===\n", c.Name, c.Type)
+	} else {
+		fmt.Println(st.Bold(convLabel(st, c.Type, c.Name)))
+	}
 	var minRow int64
 	for _, r := range rows {
 		rid := asInt(r["rowid"])
 		if minRow == 0 || rid < minRow {
 			minRow = rid
 		}
-		fmt.Println(sigLine(st, "", r))
+		fmt.Println(sigLine(st, "", r, 0))
 	}
 	if len(rows) == limit && minRow > 0 {
 		fmt.Printf("\n%s\n", st.Dim(fmt.Sprintf("(more above — page with: history %q --before %d)", convArg, minRow)))
@@ -320,6 +344,16 @@ func cmdSearch(db *sqliteDB, jsonOut bool, query, convArg string, count, before,
 
 	st := ui.Stdout()
 	fmt.Printf("%d matches for %q%s:\n", len(rows), query, label)
+	conv := func(r map[string]any) string { return "# " + asStr(r["conv"]) }
+	if !st.Plain() {
+		types, err := convTypes(db, rows)
+		if err != nil {
+			return err
+		}
+		conv = func(r map[string]any) string {
+			return convLabel(st, types[asStr(r["conv_id"])], asStr(r["conv"]))
+		}
+	}
 
 	// No context: the flat, one-line-per-hit form, each line naming its own
 	// conversation since hits can span many.
@@ -333,7 +367,11 @@ func cmdSearch(db *sqliteDB, jsonOut bool, query, convArg string, count, before,
 			if st.Plain() {
 				body = truncate(body, 90)
 			}
-			head := st.Dim("["+fmtTime(asInt(r["sent_at"]))+"]") + " " + st.Bold(sender) + " → " + st.Accent(asStr(r["conv"])) + ": "
+			where := asStr(r["conv"])
+			if !st.Plain() {
+				where = conv(r)
+			}
+			head := st.Dim("["+fmtTime(asInt(r["sent_at"]))+"]") + " " + st.Bold(sender) + " → " + where + ": "
 			fmt.Println(st.Hang(head, appendTag(withTags(body, r), st.Dim(reactionsCompact(r))), len(tsLayout)+3))
 		}
 		return nil
@@ -342,13 +380,17 @@ func cmdSearch(db *sqliteDB, jsonOut bool, query, convArg string, count, before,
 	// With context: group each hit under its conversation, indent the
 	// surrounding messages, and mark the matched line with ">".
 	for _, m := range rows {
-		fmt.Printf("\n%s\n", st.Accent("# "+asStr(m["conv"])))
-		for _, r := range m["context_before"].([]map[string]any) {
-			fmt.Println(sigLine(st, "    ", r))
+		pre, post := m["context_before"].([]map[string]any), m["context_after"].([]map[string]any)
+		if err := withCalls(db, append(append(pre[:len(pre):len(pre)], m), post...)...); err != nil {
+			return err
 		}
-		fmt.Println(sigLine(st, "  "+st.Warn(">")+" ", m))
+		fmt.Printf("\n%s\n", conv(m))
+		for _, r := range m["context_before"].([]map[string]any) {
+			fmt.Println(sigLine(st, "    ", r, 0))
+		}
+		fmt.Println(sigLine(st, "  "+st.Warn(">")+" ", m, 0))
 		for _, r := range m["context_after"].([]map[string]any) {
-			fmt.Println(sigLine(st, "    ", r))
+			fmt.Println(sigLine(st, "    ", r, 0))
 		}
 	}
 	return nil
@@ -358,7 +400,8 @@ func cmdSearch(db *sqliteDB, jsonOut bool, query, convArg string, count, before,
 // shape `signal history` prints. Used for both the matched line and its
 // surrounding context; the conversation name lives in the group header instead.
 // At a terminal, wrapped lines hang under the sender, after indent.
-func sigLine(st ui.Style, indent string, r map[string]any) string {
+// maxChars > 0 cuts the message text (not its tags) to that many characters.
+func sigLine(st ui.Style, indent string, r map[string]any, maxChars int) string {
 	sender := asStr(r["sender"])
 	switch {
 	case asStr(r["type"]) == "outgoing":
@@ -366,12 +409,55 @@ func sigLine(st ui.Style, indent string, r map[string]any) string {
 	case sender == "":
 		sender = "?"
 	}
-	body := appendTag(withTags(flatten(st, asStr(r["body"])), r), st.Dim(reactionsFull(r)))
+	text := flatten(st, asStr(r["body"]))
+	if maxChars > 0 {
+		text = truncate(oneLine(text), maxChars)
+	}
+	body := appendTag(withTags(text, r), st.Dim(reactionsFull(r)))
 	if asStr(r["type"]) == "call-history" {
-		body = "[call]"
+		body = asStr(r["call"])
+		if body == "" {
+			body = "📞 call"
+		}
+		body = st.Dim(body)
 	}
 	head := indent + st.Dim("["+fmtTime(asInt(r["sent_at"]))+"]") + " " + st.Bold(sender) + ": "
 	return st.Hang(head, body, ui.Width(indent)+len(tsLayout)+3)
+}
+
+// convLabel names a conversation the same way in every terminal view:
+// "# group" or "@ person".
+func convLabel(st ui.Style, typ, name string) string {
+	mark := "@ "
+	if typ == "group" {
+		mark = "# "
+	}
+	return st.Accent(mark + name)
+}
+
+// convTypes maps the conversations in rows (by conv_id) to their type. Looked up
+// apart from the search query so its JSON rows keep their shape.
+func convTypes(db *sqliteDB, rows []map[string]any) (map[string]string, error) {
+	out := map[string]string{}
+	var ids []any
+	for _, r := range rows {
+		if id := asStr(r["conv_id"]); id != "" && out[id] == "" {
+			out[id] = "?"
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	types, err := db.query("SELECT id, type FROM conversations WHERE id IN ("+ph+")", ids...)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range types {
+		out[asStr(t["id"])] = asStr(t["type"])
+	}
+	return out, nil
 }
 
 // flatten makes a body one line for piped output; a terminal keeps its line breaks.
