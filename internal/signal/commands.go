@@ -9,6 +9,7 @@ import (
 
 	"github.com/akostibas/lurk-skill/internal/digest"
 	"github.com/akostibas/lurk-skill/internal/scope"
+	"github.com/akostibas/lurk-skill/internal/ui"
 )
 
 // dispName is a SQL expression yielding a human display name for a conversation
@@ -202,6 +203,7 @@ func cmdConversations(db *sqliteDB, jsonOut bool, filter, kind string, limit int
 		digest.PrintJSON(rows)
 		return nil
 	}
+	st := ui.Stdout()
 	for _, r := range rows {
 		tag := "  "
 		if asStr(r["type"]) == "group" {
@@ -210,11 +212,18 @@ func cmdConversations(db *sqliteDB, jsonOut bool, filter, kind string, limit int
 		unread := asInt(r["unread"])
 		badge := ""
 		if unread > 0 {
-			badge = fmt.Sprintf("  (%d unread)", unread)
+			badge = "  " + st.Warn(fmt.Sprintf("(%d unread)", unread))
 		}
-		fmt.Printf("%s%-28s  %s%s\n", tag, truncate(asStr(r["name"]), 28), fmtTime(asInt(r["last_at"])), badge)
+		// Pad before styling: %-28s would count the color codes.
+		name := st.Accent(tag + fmt.Sprintf("%-28s", truncate(asStr(r["name"]), 28)))
+		fmt.Printf("%s  %s%s\n", name, st.Dim(fmtTime(asInt(r["last_at"]))), badge)
 		if body := asStr(r["last_body"]); body != "" {
-			fmt.Printf("     %s\n", truncate(oneLine(body), 78))
+			if st.Plain() {
+				body = truncate(oneLine(body), 78)
+			} else {
+				body = flatten(st, body)
+			}
+			fmt.Println(st.Hang("     ", body, 5))
 		}
 	}
 	return nil
@@ -248,17 +257,18 @@ func cmdHistory(db *sqliteDB, jsonOut bool, convArg string, limit int, before in
 		digest.PrintJSON(rows)
 		return nil
 	}
-	fmt.Printf("=== %s (%s) ===\n", c.Name, c.Type)
+	st := ui.Stdout()
+	fmt.Println(st.Bold(fmt.Sprintf("=== %s (%s) ===", c.Name, c.Type)))
 	var minRow int64
 	for _, r := range rows {
 		rid := asInt(r["rowid"])
 		if minRow == 0 || rid < minRow {
 			minRow = rid
 		}
-		fmt.Println(sigLine(r))
+		fmt.Println(sigLine(st, "", r))
 	}
 	if len(rows) == limit && minRow > 0 {
-		fmt.Printf("\n(more above — page with: history %q --before %d)\n", convArg, minRow)
+		fmt.Printf("\n%s\n", st.Dim(fmt.Sprintf("(more above — page with: history %q --before %d)", convArg, minRow)))
 	}
 	return nil
 }
@@ -308,6 +318,7 @@ func cmdSearch(db *sqliteDB, jsonOut bool, query, convArg string, count, before,
 		return nil
 	}
 
+	st := ui.Stdout()
 	fmt.Printf("%d matches for %q%s:\n", len(rows), query, label)
 
 	// No context: the flat, one-line-per-hit form, each line naming its own
@@ -318,8 +329,12 @@ func cmdSearch(db *sqliteDB, jsonOut bool, query, convArg string, count, before,
 			if asStr(r["type"]) == "outgoing" {
 				sender = "me"
 			}
-			fmt.Printf("[%s] %s → %s: %s\n", fmtTime(asInt(r["sent_at"])),
-				sender, asStr(r["conv"]), appendTag(withTags(truncate(oneLine(asStr(r["body"])), 90), r), reactionsCompact(r)))
+			body := flatten(st, asStr(r["body"]))
+			if st.Plain() {
+				body = truncate(body, 90)
+			}
+			head := st.Dim("["+fmtTime(asInt(r["sent_at"]))+"]") + " " + st.Bold(sender) + " → " + st.Accent(asStr(r["conv"])) + ": "
+			fmt.Println(st.Hang(head, appendTag(withTags(body, r), st.Dim(reactionsCompact(r))), len(tsLayout)+3))
 		}
 		return nil
 	}
@@ -327,13 +342,13 @@ func cmdSearch(db *sqliteDB, jsonOut bool, query, convArg string, count, before,
 	// With context: group each hit under its conversation, indent the
 	// surrounding messages, and mark the matched line with ">".
 	for _, m := range rows {
-		fmt.Printf("\n# %s\n", asStr(m["conv"]))
+		fmt.Printf("\n%s\n", st.Accent("# "+asStr(m["conv"])))
 		for _, r := range m["context_before"].([]map[string]any) {
-			fmt.Printf("    %s\n", sigLine(r))
+			fmt.Println(sigLine(st, "    ", r))
 		}
-		fmt.Printf("  > %s\n", sigLine(m))
+		fmt.Println(sigLine(st, "  "+st.Warn(">")+" ", m))
 		for _, r := range m["context_after"].([]map[string]any) {
-			fmt.Printf("    %s\n", sigLine(r))
+			fmt.Println(sigLine(st, "    ", r))
 		}
 	}
 	return nil
@@ -342,7 +357,8 @@ func cmdSearch(db *sqliteDB, jsonOut bool, query, convArg string, count, before,
 // sigLine renders one conversation message as "[time] sender: body", the same
 // shape `signal history` prints. Used for both the matched line and its
 // surrounding context; the conversation name lives in the group header instead.
-func sigLine(r map[string]any) string {
+// At a terminal, wrapped lines hang under the sender, after indent.
+func sigLine(st ui.Style, indent string, r map[string]any) string {
 	sender := asStr(r["sender"])
 	switch {
 	case asStr(r["type"]) == "outgoing":
@@ -350,11 +366,26 @@ func sigLine(r map[string]any) string {
 	case sender == "":
 		sender = "?"
 	}
-	body := appendTag(withTags(oneLine(asStr(r["body"])), r), reactionsFull(r))
+	body := appendTag(withTags(flatten(st, asStr(r["body"])), r), st.Dim(reactionsFull(r)))
 	if asStr(r["type"]) == "call-history" {
 		body = "[call]"
 	}
-	return fmt.Sprintf("[%s] %s: %s", fmtTime(asInt(r["sent_at"])), sender, body)
+	head := indent + st.Dim("["+fmtTime(asInt(r["sent_at"]))+"]") + " " + st.Bold(sender) + ": "
+	return st.Hang(head, body, ui.Width(indent)+len(tsLayout)+3)
+}
+
+// flatten makes a body one line for piped output; a terminal keeps its line breaks.
+func flatten(st ui.Style, s string) string {
+	if st.Plain() {
+		return oneLine(s)
+	}
+	var lines []string
+	for l := range strings.SplitSeq(s, "\n") {
+		if l = oneLine(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // contextRows fetches up to `before` messages immediately preceding and up to
