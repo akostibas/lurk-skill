@@ -36,7 +36,11 @@ func newTestDB(t *testing.T) *sqliteDB {
 		CREATE TABLE messages (
 			id TEXT PRIMARY KEY, conversationId TEXT, body TEXT,
 			sent_at INTEGER, received_at INTEGER, type TEXT,
-			hasAttachments INTEGER, sourceServiceId TEXT);
+			hasAttachments INTEGER, sourceServiceId TEXT, json TEXT);
+		CREATE TABLE reactions (
+			conversationId TEXT, emoji TEXT, fromId TEXT, messageId TEXT,
+			targetTimestamp INTEGER, timestamp INTEGER, unread INTEGER);
+		CREATE TABLE items (id TEXT PRIMARY KEY, json TEXT);
 		CREATE TABLE message_attachments (
 			messageId TEXT, conversationId TEXT, attachmentType TEXT,
 			editHistoryIndex INTEGER, orderInMessage INTEGER, size INTEGER,
