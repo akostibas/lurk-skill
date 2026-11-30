@@ -190,14 +190,14 @@ func cmdConversations(db *sqliteDB, jsonOut bool, filter, kind string, limit int
 		(SELECT m.sent_at FROM messages m WHERE m.conversationId=c.id ORDER BY m.received_at DESC LIMIT 1) AS last_at,
 		(SELECT m.body FROM messages m WHERE m.conversationId=c.id AND m.body IS NOT NULL AND m.body<>''
 		   ORDER BY m.received_at DESC LIMIT 1) AS last_body,
-		COALESCE(json_extract(c.json,'$.unreadCount'),0) AS unread
+		COALESCE(json_extract(c.json,'$.unreadCount'),0) AS unread, %[4]s
 		FROM conversations c WHERE %[2]s ORDER BY c.active_at DESC LIMIT %[3]d`,
-		dispName("c"), where, limit)
+		dispName("c"), where, limit, lastReactionCol())
 	rows, err := db.query(q, args...)
 	if err != nil {
 		return err
 	}
-	rows = keepInScope(rows, "id", "name")
+	rows = withLastActivity(keepInScope(rows, "id", "name"))
 	if jsonOut {
 		digest.PrintJSON(rows)
 		return nil
@@ -231,15 +231,15 @@ func cmdHistory(db *sqliteDB, jsonOut bool, convArg string, limit int, before in
 		where += " AND m.rowid < ?"
 		args = append(args, before)
 	}
-	q := fmt.Sprintf(`SELECT m.rowid, m.type, m.sent_at, m.body, %s,
+	q := fmt.Sprintf(`SELECT m.rowid, m.type, m.sent_at, m.body, %s, %s,
 		%s AS sender
 		FROM messages m LEFT JOIN conversations s ON s.serviceId = m.sourceServiceId
-		WHERE %s ORDER BY m.received_at DESC LIMIT %d`, attachmentsCol, dispName("s"), where, limit)
+		WHERE %s ORDER BY m.received_at DESC LIMIT %d`, attachmentsCol, reactionsCol(), dispName("s"), where, limit)
 	rows, err := db.query(q, args...)
 	if err != nil {
 		return err
 	}
-	rows = withAttachments(rows)
+	rows = withReactions(withAttachments(rows))
 	// Fetched newest-first; print oldest-first.
 	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
 		rows[i], rows[j] = rows[j], rows[i]
@@ -277,17 +277,17 @@ func cmdSearch(db *sqliteDB, jsonOut bool, query, convArg string, count, before,
 		label = " in " + c.Name
 	}
 	q := fmt.Sprintf(`SELECT m.rowid, m.conversationId AS conv_id, m.type, m.sent_at,
-		m.body, %[5]s, %[1]s AS conv, %[2]s AS sender
+		m.body, %[5]s, %[6]s, %[1]s AS conv, %[2]s AS sender
 		FROM messages m
 		JOIN conversations c ON c.id = m.conversationId
 		LEFT JOIN conversations s ON s.serviceId = m.sourceServiceId
 		WHERE %[3]s ORDER BY m.received_at DESC LIMIT %[4]d`,
-		dispName("c"), dispName("s"), where, count, attachmentsCol)
+		dispName("c"), dispName("s"), where, count, attachmentsCol, reactionsCol())
 	rows, err := db.query(q, args...)
 	if err != nil {
 		return err
 	}
-	rows = withAttachments(keepInScope(rows, "conv_id", "conv"))
+	rows = withReactions(withAttachments(keepInScope(rows, "conv_id", "conv")))
 
 	// With context requested, attach the surrounding messages to each hit.
 	// Both keys are always present (empty when that side is 0) so the JSON shape
@@ -319,7 +319,7 @@ func cmdSearch(db *sqliteDB, jsonOut bool, query, convArg string, count, before,
 				sender = "me"
 			}
 			fmt.Printf("[%s] %s → %s: %s\n", fmtTime(asInt(r["sent_at"])),
-				sender, asStr(r["conv"]), withTags(truncate(oneLine(asStr(r["body"])), 90), r))
+				sender, asStr(r["conv"]), appendTag(withTags(truncate(oneLine(asStr(r["body"])), 90), r), reactionsCompact(r)))
 		}
 		return nil
 	}
@@ -350,7 +350,7 @@ func sigLine(r map[string]any) string {
 	case sender == "":
 		sender = "?"
 	}
-	body := withTags(oneLine(asStr(r["body"])), r)
+	body := appendTag(withTags(oneLine(asStr(r["body"])), r), reactionsFull(r))
 	if asStr(r["type"]) == "call-history" {
 		body = "[call]"
 	}
@@ -365,7 +365,7 @@ func sigLine(r map[string]any) string {
 // window. Overlapping windows from two nearby hits are not merged; each hit
 // prints its own, so a message can appear under more than one.
 func contextRows(db *sqliteDB, convID string, rowid int64, before, after int) (pre, post []map[string]any, err error) {
-	const sel = `SELECT m.rowid, m.type, m.sent_at, m.body, ` + attachmentsCol + `, %s AS sender
+	sel := `SELECT m.rowid, m.type, m.sent_at, m.body, ` + attachmentsCol + `, ` + reactionsCol() + `, %s AS sender
 		FROM messages m LEFT JOIN conversations s ON s.serviceId = m.sourceServiceId
 		WHERE m.conversationId=? AND m.type IN ('incoming','outgoing','call-history')
 		  AND m.rowid %s ? ORDER BY m.rowid %s LIMIT %d`
@@ -374,7 +374,7 @@ func contextRows(db *sqliteDB, convID string, rowid int64, before, after int) (p
 		if err != nil {
 			return nil, nil, err
 		}
-		pre = withAttachments(pre)
+		pre = withReactions(withAttachments(pre))
 		// Fetched nearest-first (descending); flip to chronological.
 		for i, j := 0, len(pre)-1; i < j; i, j = i+1, j-1 {
 			pre[i], pre[j] = pre[j], pre[i]
@@ -385,7 +385,7 @@ func contextRows(db *sqliteDB, convID string, rowid int64, before, after int) (p
 		if err != nil {
 			return nil, nil, err
 		}
-		post = withAttachments(post)
+		post = withReactions(withAttachments(post))
 	}
 	return pre, post, nil
 }
@@ -420,13 +420,14 @@ func summaryRows(db *sqliteDB, hours int) (unread, recent []map[string]any, err 
 		COALESCE(json_extract(c.json,'$.markedUnread'),0) AS markedUnread,
 		(SELECT m.sent_at FROM messages m WHERE m.conversationId=c.id ORDER BY m.received_at DESC LIMIT 1) AS last_at,
 		(SELECT m.body FROM messages m WHERE m.conversationId=c.id AND m.body IS NOT NULL AND m.body<>''
-		   ORDER BY m.received_at DESC LIMIT 1) AS last_body
+		   ORDER BY m.received_at DESC LIMIT 1) AS last_body, %[2]s
 		FROM conversations c WHERE c.active_at IS NOT NULL
-		ORDER BY c.active_at DESC`, dispName("c"))
+		ORDER BY c.active_at DESC`, dispName("c"), lastReactionCol())
 	rows, err := db.query(q)
 	if err != nil {
 		return nil, nil, err
 	}
+	rows = withLastActivity(rows)
 	// Bucket first, then scope-filter, so the excluded count reports what would
 	// have been in the digest rather than every conversation in the store.
 	for _, r := range rows {

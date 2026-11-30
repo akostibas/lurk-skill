@@ -127,6 +127,14 @@ a decrypted copy. A tag saying `not on this Mac` means Signal Desktop never
 downloaded it and it has likely expired from Signal's servers — say so rather
 than retrying.
 
+**Reactions are replies.** A 👍 is often the whole answer to "Approve?", so read
+them before concluding nobody responded. `signal history` ends each message's line
+with its reactions, who and when: `{👍 Sam 09:15, Kim 09:31 · ❤️ me 09:20}`.
+`signal search` shows counts only (`{👍2 ❤️}`); its `-C` context lines show the full
+form. `--json` carries a `reactions` list (`emoji`, `from`, `from_me`, `at`, with `at`
+null on old reactions). A conversation whose latest activity is a reaction
+previews as `Sam reacted 👍 to "Approve?"`.
+
 ## Signal calls
 
 **"Is a call on?" → `lurk signal calls`.** Read-only, always allowed. It lists
