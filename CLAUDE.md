@@ -76,7 +76,8 @@ SemVer, tagged `vMAJOR.MINOR.PATCH`. While pre-1.0, breaking changes bump the mi
 
 Cut releases with `bin/release.sh <version|patch|minor|major>`. It refuses on a
 dirty tree, wrong branch, out-of-sync `main`, an existing tag, or failing tests,
-then runs the smoke test, tags, pushes, and creates a GitHub release. Never tag
+then runs the smoke test, tags, pushes, creates a GitHub release, and installs it on
+this Mac (`make install`), checking `~/bin/lurk --version` matches. Never tag
 by hand — the script is the gate that guarantees tests passed against the
 published commit.
 
