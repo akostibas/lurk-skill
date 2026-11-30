@@ -3,7 +3,7 @@
 # release.sh — cut a tagged release of lurk.
 #
 # Releasing is a multi-step workflow (tests green -> tag -> push -> GitHub
-# release). This script makes it mechanical and refuses to proceed when a
+# release -> install on this Mac). This script makes it mechanical and refuses to proceed when a
 # precondition isn't met, so a release can't go out from a dirty tree, the
 # wrong branch, or with failing tests.
 #
@@ -20,7 +20,8 @@
 #
 # See ../CLAUDE.md for what counts as a patch/minor/major change.
 #
-# Exit codes: 0 = released, 1 = precondition failure, 2 = tests/smoke failed.
+# Exit codes: 0 = released and installed, 1 = precondition failure,
+# 2 = tests/smoke failed, or released but the local install failed.
 
 set -euo pipefail
 
@@ -148,4 +149,17 @@ else
   echo "gh not found; skipped GitHub release. Tag '$version' is pushed."
 fi
 
-echo "PASS: released $version."
+# --- Install it here, so this Mac runs what was just released ---
+
+echo "Installing $version locally..."
+if ! make install VERSION="$version"; then
+  echo "FAIL: released $version, but the local install failed. Run 'make install' to retry." >&2
+  exit 2
+fi
+installed="$("${HOME}/bin/lurk" --version 2>/dev/null || true)"
+if [[ "$installed" != "$version" ]]; then
+  echo "FAIL: released $version, but ~/bin/lurk reports '$installed'. Run 'make install' to retry." >&2
+  exit 2
+fi
+
+echo "PASS: released and installed $version."
