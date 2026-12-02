@@ -145,3 +145,29 @@ func TestLiveCalls(t *testing.T) {
 		t.Fatalf("unknown LURK_LIVE_CALLS op %q", op)
 	}
 }
+
+// In a call Signal logs its count only in ringrtc lines that don't name the call.
+func TestCallLogInCallCount(t *testing.T) {
+	const day = "2026-01-02T"
+	ring := func(at string, n string) string {
+		return logLine(day+at, "[@signalapp/ringrtc] src/rust/src/lite/sfu.rs:605 Got group call peek result with device count = "+n+", pending count = 0")
+	}
+	state := func(at, s string) string {
+		return logLine(day+at, "[calling] groupCallStateChange: [REDACTED]c0d "+s+" joined={} left={} ")
+	}
+	l := &callLog{}
+	log := ring("10:00:00.000Z", "7") + // not in a call: someone else's peek
+		state("10:00:01.000Z", "Connected Joined") + ring("10:00:10.000Z", "4") + ring("10:00:20.000Z", "3")
+	if err := l.parse(strings.NewReader(log)); err != nil {
+		t.Fatal(err)
+	}
+	if l.inCall.devices != 3 {
+		t.Errorf("in-call count = %d, want the latest, 3", l.inCall.devices)
+	}
+	if err := l.parse(strings.NewReader(state("10:01:00.000Z", "NotConnected NotJoined"))); err != nil {
+		t.Fatal(err)
+	}
+	if l.inCall.devices != 0 {
+		t.Errorf("in-call count = %d after leaving, want 0", l.inCall.devices)
+	}
+}
