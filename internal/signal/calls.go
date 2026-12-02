@@ -330,7 +330,8 @@ func enterCall(db *sqliteDB, convArg string, start bool, o callOpts) error {
 	}
 	if b, err = ui.waitFor(8*time.Second, inLobby); err != nil {
 		cancel(b)
-		return fmt.Errorf("pressed %q but Signal's call lobby didn't appear as expected; backed out", header)
+		return fmt.Errorf("pressed %q but Signal's call lobby didn't appear as expected; backed out (saw: %s)",
+			header, b.callControls())
 	}
 
 	// Each switch's title names what pressing it would do, so it also reports state.

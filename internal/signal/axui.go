@@ -150,6 +150,17 @@ func (b buttons) count(title string) int {
 	return n
 }
 
+// callControls is b without per-chat and per-message buttons, for error messages.
+func (b buttons) callControls() string {
+	var keep []string
+	for _, t := range b {
+		if !strings.HasPrefix(t, "Chat with") && !strings.Contains(t, "Message") && !strings.Contains(t, "Attachment") {
+			keep = append(keep, strconv.Quote(t))
+		}
+	}
+	return strings.Join(keep, ", ")
+}
+
 func (b buttons) hasPrefix(prefix string) bool {
 	for _, t := range b {
 		if strings.HasPrefix(t, prefix) {
