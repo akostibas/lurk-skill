@@ -38,6 +38,8 @@ var (
 	// Signal redacts ids in its log down to a short tail, which is what we match on.
 	peekRe  = regexp.MustCompile(`^\[calling\] doGroupCallPeek/groupv2\(\[REDACTED\]([^)]+)\): Found (\d+) devices`)
 	stateRe = regexp.MustCompile(`^\[calling\] groupCallStateChange: \[REDACTED\](\S+) (\w+) (\w+)`)
+	// In a call Signal stops logging peekRe and logs this instead, without naming the call.
+	inCallRe = regexp.MustCompile(`Got group call peek result with device count = (\d+)`)
 )
 
 type peek struct {
@@ -52,6 +54,7 @@ type callLog struct {
 	desktopTail string // conversation-id tail of the desktop's last call
 	conn, join  string
 	desktopAt   time.Time
+	inCall      peek // device count of the desktop's own call, while it is in one
 }
 
 func (l *callLog) parse(r io.Reader) error {
@@ -62,7 +65,7 @@ func (l *callLog) parse(r io.Reader) error {
 	sc.Buffer(make([]byte, 1<<20), 64<<20)
 	for sc.Scan() {
 		line := sc.Bytes()
-		if !bytes.Contains(line, []byte("[calling] ")) {
+		if !bytes.Contains(line, []byte("[calling] ")) && !bytes.Contains(line, []byte("device count = ")) {
 			continue
 		}
 		var e struct {
@@ -77,6 +80,14 @@ func (l *callLog) parse(r io.Reader) error {
 			l.peeks[m[1]] = peek{devices: n, at: e.Time}
 		} else if m := stateRe.FindStringSubmatch(e.Msg); m != nil {
 			l.desktopTail, l.conn, l.join, l.desktopAt = m[1], m[2], m[3], e.Time
+			if l.desktopState() != desktopJoined {
+				l.inCall = peek{}
+			}
+		} else if m := inCallRe.FindStringSubmatch(e.Msg); m != nil && l.desktopState() == desktopJoined {
+			// ponytail: assumes Signal peeks no other group while in a call; it logs
+			// "Not peeking" for its own, so a stray count would need a stray peek.
+			n, _ := strconv.Atoi(m[1])
+			l.inCall = peek{devices: n, at: e.Time}
 		}
 	}
 	return sc.Err()
@@ -135,7 +146,7 @@ func readCallLog() (*callLog, error) {
 type groupCall struct {
 	ConvID  string    `json:"conv_id"`
 	Name    string    `json:"name"`
-	Devices int       `json:"devices"`
+	Devices int       `json:"devices"` // 0: unknown; Signal didn't log a fresh count
 	SeenAt  time.Time `json:"seen_at"`
 }
 
@@ -208,15 +219,22 @@ func getCallStatus(db *sqliteDB, now time.Time) (*callStatus, error) {
 			st.DesktopConv, st.desktop = c.Name, c
 		}
 	}
-	// Signal stops logging device counts for a call the desktop itself is in,
-	// so that call is live on the desktop's own say-so.
+	// The desktop's own call is live on its say-so, counted from the in-call log
+	// when that is fresh. Never guess a count: a caller may leave on "1".
 	if st.Desktop == desktopJoined && st.desktop != nil {
-		listed := false
-		for _, g := range st.Live {
-			listed = listed || g.ConvID == st.desktop.ID
+		own := groupCall{ConvID: st.desktop.ID, Name: st.DesktopConv, SeenAt: l.desktopAt}
+		if l.inCall.devices > 0 && now.Sub(l.inCall.at) <= peekFresh {
+			own.Devices, own.SeenAt = l.inCall.devices, l.inCall.at
 		}
-		if !listed {
-			st.Live = append(st.Live, groupCall{ConvID: st.desktop.ID, Name: st.DesktopConv, Devices: 1, SeenAt: l.desktopAt})
+		i := 0
+		for i < len(st.Live) && st.Live[i].ConvID != own.ConvID {
+			i++
+		}
+		switch {
+		case i == len(st.Live):
+			st.Live = append(st.Live, own)
+		case own.Devices > 0 && own.SeenAt.After(st.Live[i].SeenAt):
+			st.Live[i] = own
 		}
 	}
 	return st, nil
