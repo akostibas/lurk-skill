@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/mattn/go-runewidth v0.0.31
 	github.com/syndtr/goleveldb v1.0.0
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/term v0.48.0
 )
 
